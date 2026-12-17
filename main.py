@@ -2,13 +2,17 @@
 
 구성
 - Commit / InvertedIndex / Repository : 자료구조
-- topological_order / shortest_path / find_ancestors / merge_sort : 알고리즘 (독립 함수)
+- topological_order / shortest_path / find_ancestors : 그래프 알고리즘 (독립 함수)
+- merge_sort / insertion_sort / quick_sort : 직접 구현한 정렬 (표준 정렬 API 미사용)
+- diff_lines / benchmark_sorts : 보너스 (줄 단위 diff, 정렬 성능 비교)
 - MiniGit : 명령어 파싱과 실행
 - main : REPL
 """
 
 import hashlib
+import random
 import shlex
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -87,20 +91,23 @@ class Repository:
                 return digest
             salt += 1
 
-    def commit(self, message: str) -> Commit:
-        parent = self.head_commit
+    def commit(self, message: str, extra_parent: str | None = None) -> Commit:
+        """HEAD 를 부모로 새 커밋 생성. extra_parent 가 있으면 부모가 2개인 merge 커밋."""
+        parents = [self.head_commit] if self.head_commit else []
+        if extra_parent and extra_parent not in parents:
+            parents.append(extra_parent)
         self._seq += 1
         commit = Commit(
             hash=self._new_hash(),
             message=message,
             author=self.user,
             timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            parents=[parent] if parent else [],
+            parents=parents,
             seq=self._seq,
         )
         self.commits[commit.hash] = commit
         self.children[commit.hash] = []
-        if parent:
+        for parent in parents:
             self.children[parent].append(commit.hash)
         self.index.add(commit)
         self.branches[self.head] = commit.hash
@@ -202,10 +209,134 @@ def merge_sort(items: list, key) -> list:
     return merged
 
 
+def insertion_sort(items: list, key) -> list:
+    """삽입 정렬. 안정. 평균/최악 O(n^2), 이미 정렬된 입력은 O(n), 추가 공간 O(1)."""
+    a = list(items)
+    for i in range(1, len(a)):
+        current, current_key = a[i], key(a[i])
+        j = i - 1
+        while j >= 0 and key(a[j]) > current_key:  # 엄격한 > 라서 동률은 건너뛰지 않음 → 안정
+            a[j + 1] = a[j]
+            j -= 1
+        a[j + 1] = current
+    return a
+
+
+def quick_sort(items: list, key) -> list:
+    """퀵 정렬(제자리, Hoare 분할, median-of-three). 불안정. 평균 O(n log n), 최악 O(n^2).
+
+    재귀 대신 명시적 스택을 쓰고, 큰 구간을 먼저 넣어 스택 깊이를 O(log n)으로 제한한다.
+    """
+    a = list(items)
+    stack = [(0, len(a) - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        if lo >= hi:
+            continue
+        x, y, z = key(a[lo]), key(a[(lo + hi) // 2]), key(a[hi])
+        pivot = max(min(x, y), min(max(x, y), z))  # 세 값의 중앙값
+        i, j = lo, hi
+        while i <= j:
+            while key(a[i]) < pivot:
+                i += 1
+            while key(a[j]) > pivot:
+                j -= 1
+            if i <= j:
+                a[i], a[j] = a[j], a[i]
+                i += 1
+                j -= 1
+        left, right = (lo, j), (i, hi)
+        # 큰 구간을 먼저 push → 작은 구간이 먼저 처리되어 스택이 작게 유지됨
+        if (j - lo) > (hi - i):
+            stack.extend([left, right])
+        else:
+            stack.extend([right, left])
+    return a
+
+
+SORT_ALGORITHMS = (("insertion", insertion_sort), ("merge", merge_sort), ("quick", quick_sort))
+MAX_BENCH_SIZE = 10000  # 삽입 정렬이 O(n^2)라 너무 크면 오래 걸린다
+
+
+def benchmark_sorts(sizes: list[int], seed: int = 42) -> list[str]:
+    """입력 크기별 정렬 실행 시간(ms) 비교표. 랜덤 입력과 이미 정렬된 입력 두 가지."""
+    rng = random.Random(seed)
+    lines = ["Sorting benchmark (ms, lower is better)"]
+    for title, make in (
+        ("Random input", lambda n: [rng.randint(0, n) for _ in range(n)]),
+        ("Already sorted input", lambda n: list(range(n))),
+    ):
+        lines.append(f"[{title}]")
+        lines.append(f"{'n':>7} | " + " | ".join(f"{name:>9}" for name, _ in SORT_ALGORITHMS))
+        for n in sizes:
+            data = make(n)
+            repeats = 3 if n <= 2000 else 1  # 작은 입력은 3번 중 최소값으로 잡음 줄이기
+            cells, results = [], []
+            for _, fn in SORT_ALGORITHMS:
+                best = None
+                for _ in range(repeats):
+                    start = time.perf_counter()
+                    out = fn(data, key=lambda v: v)
+                    elapsed = (time.perf_counter() - start) * 1000
+                    best = elapsed if best is None else min(best, elapsed)
+                cells.append(f"{best:>9.2f}")
+                results.append(out)
+            if not (results[0] == results[1] == results[2]):  # 세 알고리즘 결과가 같은지 확인
+                lines.append(f"{n:>7} | MISMATCH between algorithms")
+                continue
+            lines.append(f"{n:>7} | " + " | ".join(cells))
+    return lines
+
+
+def diff_lines(old: list[str], new: list[str]) -> list[tuple[str, str]]:
+    """줄 단위 diff (LCS 기반). (' ' 공통 | '-' 삭제 | '+' 추가, 줄) 목록을 돌려준다.
+
+    1) 앞뒤로 같은 줄을 먼저 잘라 DP 표 크기를 줄인다.
+    2) 남은 구간의 LCS 길이를 뒤에서부터 DP로 구하고, 앞에서부터 따라가며 diff 를 만든다.
+    시간/공간 O(n*m). 변경 구간에서는 삭제가 추가보다 먼저 나온다(git 과 같은 관례).
+    """
+    start = 0
+    while start < len(old) and start < len(new) and old[start] == new[start]:
+        start += 1
+    end_old, end_new = len(old), len(new)
+    while end_old > start and end_new > start and old[end_old - 1] == new[end_new - 1]:
+        end_old -= 1
+        end_new -= 1
+    a, b = old[start:end_old], new[start:end_new]
+
+    # dp[i][j] = a[i:] 와 b[j:] 의 LCS 길이
+    dp = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) - 1, -1, -1):
+        for j in range(len(b) - 1, -1, -1):
+            if a[i] == b[j]:
+                dp[i][j] = dp[i + 1][j + 1] + 1
+            else:
+                dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
+
+    result = [(" ", line) for line in old[:start]]
+    i = j = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            result.append((" ", a[i]))
+            i += 1
+            j += 1
+        elif dp[i + 1][j] >= dp[i][j + 1]:
+            result.append(("-", a[i]))
+            i += 1
+        else:
+            result.append(("+", b[j]))
+            j += 1
+    result.extend(("-", line) for line in a[i:])
+    result.extend(("+", line) for line in b[j:])
+    result.extend((" ", line) for line in old[end_old:])
+    return result
+
+
 # ───────────────────────── CLI ─────────────────────────
 
 INVALID = "Invalid args"
 NO_REPO = "Repository not initialized. Run INIT first."
+STANDALONE_COMMANDS = ("INIT", "DIFF", "BENCH")  # 저장소 없이도 쓸 수 있는 명령
 
 
 class MiniGit:
@@ -225,7 +356,7 @@ class MiniGit:
         handler = getattr(self, f"cmd_{command.lower()}", None)
         if handler is None:
             return [f"Unknown command: {tokens[0]}"]
-        if command != "INIT" and self.repo is None:
+        if command not in STANDALONE_COMMANDS and self.repo is None:
             return [NO_REPO]
         return handler(args)
 
@@ -263,6 +394,24 @@ class MiniGit:
             return [f"Unknown branch: {args[0]}"]
         self.repo.head = args[0]
         return [f"Switched to branch: {args[0]}"]
+
+    def cmd_merge(self, args: list[str]) -> list[str]:
+        """대상 브랜치를 현재 브랜치에 합치는 merge 커밋(부모 2개)을 만든다."""
+        if len(args) != 1:
+            return [INVALID]
+        repo = self.repo
+        if args[0] not in repo.branches:
+            return [f"Unknown branch: {args[0]}"]
+        if args[0] == repo.head:
+            return ["Cannot merge a branch into itself."]
+        target, current = repo.branches[args[0]], repo.head_commit
+        if target is None or current is None:
+            return ["No commits yet. Commit first."]
+        # 대상이 이미 현재 커밋의 조상(또는 같은 커밋)이면 합칠 것이 없다
+        if target == current or target in find_ancestors(current, repo.commits):
+            return ["Already up to date."]
+        commit = repo.commit(f"Merge branch {args[0]} into {repo.head}", extra_parent=target)
+        return [f"[{repo.head} {commit.hash}] {commit.message}", f"Parents: {current} + {target}"]
 
     # --- 로그 / 탐색 ---
 
@@ -310,6 +459,43 @@ class MiniGit:
         return [f"Ancestors ({len(found)}):"] + [
             f"- {h}: {self.repo.commits[h].message}" for h in found
         ]
+
+    # --- 보너스: diff / 정렬 성능 비교 ---
+
+    def cmd_diff(self, args: list[str]) -> list[str]:
+        if len(args) != 2:
+            return [INVALID]
+        contents = []
+        for path in args:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    contents.append(f.read().splitlines())
+            except FileNotFoundError:
+                return [f"File not found: {path}"]
+            except (OSError, UnicodeDecodeError):
+                return [f"Cannot read file: {path}"]
+        old, new = contents
+        # 앞뒤 공통 줄을 뺀 구간끼리 DP 표를 만들므로 그 크기로 한도를 둔다
+        if len(old) * len(new) > 25_000_000:
+            return ["Files too large to diff."]
+        changes = diff_lines(old, new)
+        added = sum(1 for tag, _ in changes if tag == "+")
+        removed = sum(1 for tag, _ in changes if tag == "-")
+        common = len(changes) - added - removed
+        if added == 0 and removed == 0:
+            return ["Files are identical."]
+        return [f"{tag} {line}" for tag, line in changes] + [
+            f"{added} added, {removed} removed, {common} unchanged"
+        ]
+
+    def cmd_bench(self, args: list[str]) -> list[str]:
+        try:
+            sizes = [int(a) for a in args] if args else [100, 1000, 5000]
+        except ValueError:
+            return [INVALID]
+        if not sizes or any(n < 1 or n > MAX_BENCH_SIZE for n in sizes):
+            return [f"{INVALID} (sizes must be 1..{MAX_BENCH_SIZE})"]
+        return benchmark_sorts(sizes)
 
     # --- 검색 ---
 
