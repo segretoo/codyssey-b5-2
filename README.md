@@ -194,7 +194,7 @@ codyssey-b5-2/
 ## 참고 / 트러블슈팅
 - 같은 초(秒)에 만든 커밋은 `timestamp`가 같아서 `--sort-by=date`에서 동률이 생김 → 안정 정렬 덕분에 위상 정렬 순서(생성 순서)가 유지됨
 - `shlex.split`으로 따옴표 인자를 파싱하고, 따옴표가 안 닫히면 `Invalid args`로 처리
-- 커밋이 하나도 없는 `main`에서는 `BRANCH`가 불가 (`No commits yet. Commit first.`) — 실제 Git의 unborn branch와 같은 규칙
+- 커밋이 하나도 없을 때 `BRANCH`를 하면 "아직 아무것도 가리키지 않는 브랜치"가 만들어지고, 그 브랜치의 첫 커밋은 부모가 없는 루트 커밋이 됨 → 루트가 2개 이상인 그래프에서 `PATH`가 `No path`를 출력할 수 있음
 - `MERGE`는 실제 Git과 달리 fast-forward를 하지 않음 → 현재 커밋이 대상의 조상이어도 미션 요구대로 부모 2개짜리 커밋을 만듦
 - `BENCH`는 삽입 정렬이 O(n²)라 크기를 10000까지로 제한함 (10000에서 삽입 정렬은 약 1.6초)
 - `DIFF`는 DP 표를 쓰므로 두 파일 줄 수의 곱이 2500만을 넘으면 `Files too large to diff.`로 거절

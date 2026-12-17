@@ -46,6 +46,7 @@ class InvertedIndex:
         self.by_author: dict[str, list[str]] = {}
 
     def add(self, commit: Commit) -> None:
+        """커밋을 keyword/author 인덱스에 등록한다."""
         # 공백 분리 + 소문자 정규화. set 으로 중복 토큰을 제거해 한 커밋은 키워드당 1번만 등록
         for token in set(commit.message.lower().split()):
             self.by_keyword.setdefault(token, []).append(commit.hash)
@@ -63,6 +64,7 @@ class InvertedIndex:
         return list(result)
 
     def search_author(self, name: str) -> list[str]:
+        """작성자(대소문자 구분) 가 쓴 커밋 hash 목록."""
         return list(self.by_author.get(name, []))
 
 
@@ -80,6 +82,7 @@ class Repository:
 
     @property
     def head_commit(self) -> str | None:
+        """HEAD 가 가리키는 브랜치의 팁 커밋 (아직 커밋이 없으면 None)."""
         return self.branches[self.head]
 
     def _new_hash(self) -> str:
@@ -346,6 +349,7 @@ class MiniGit:
         self.repo: Repository | None = None
 
     def run(self, line: str) -> list[str]:
+        """한 줄을 파싱(shlex: 따옴표 지원, 명령어 대소문자 무시)해 cmd_* 로 보낸다."""
         try:
             tokens = shlex.split(line)
         except ValueError:  # 따옴표가 닫히지 않은 경우
@@ -363,7 +367,8 @@ class MiniGit:
     # --- 저장소 / 브랜치 ---
 
     def cmd_init(self, args: list[str]) -> list[str]:
-        if len(args) != 1:
+        """저장소 초기화: main 브랜치 생성, HEAD 설정, 작성자 지정."""
+        if len(args) != 1 or not args[0].strip():
             return [INVALID]
         if self.repo is not None:
             return ["Repository already initialized."]
@@ -371,23 +376,24 @@ class MiniGit:
         return ["Initialized repository.", "Current branch: main", f"Current user: {args[0]}"]
 
     def cmd_commit(self, args: list[str]) -> list[str]:
+        """HEAD 를 부모로 하는 새 커밋을 만들고 역색인(author/keyword)을 갱신한다."""
         if len(args) != 1 or not args[0].strip():
             return [INVALID]
         commit = self.repo.commit(args[0])
         return [f"[{self.repo.head} {commit.hash}] {commit.message}"]
 
     def cmd_branch(self, args: list[str]) -> list[str]:
-        if len(args) != 1:
+        """현재 HEAD 커밋을 가리키는 새 브랜치. 커밋이 아직 없으면 빈 브랜치(첫 커밋은 루트)가 된다."""
+        if len(args) != 1 or not args[0].strip():
             return [INVALID]
         repo = self.repo
-        if repo.head_commit is None:
-            return ["No commits yet. Commit first."]
         if args[0] in repo.branches:
             return [f"Branch already exists: {args[0]}"]
         repo.branches[args[0]] = repo.head_commit
         return [f"Created branch: {args[0]}"]
 
     def cmd_switch(self, args: list[str]) -> list[str]:
+        """HEAD 를 지정한 브랜치로 옮긴다."""
         if len(args) != 1:
             return [INVALID]
         if args[0] not in self.repo.branches:
@@ -416,11 +422,13 @@ class MiniGit:
     # --- 로그 / 탐색 ---
 
     def cmd_log(self, args: list[str]) -> list[str]:
+        """부모 먼저(위상 정렬) 로그. --sort-by=date|author 면 직접 구현한 병합 정렬로 재정렬."""
         sort_by = None
         if args:
-            if len(args) != 1 or not args[0].startswith("--sort-by="):
+            option = args[0].lower()  # 옵션 이름/값은 대소문자 무시
+            if len(args) != 1 or not option.startswith("--sort-by="):
                 return [INVALID]
-            sort_by = args[0].split("=", 1)[1]
+            sort_by = option.split("=", 1)[1]
             if sort_by not in ("date", "author"):
                 return [INVALID]
         repo = self.repo
@@ -440,6 +448,7 @@ class MiniGit:
         return lines
 
     def cmd_path(self, args: list[str]) -> list[str]:
+        """두 커밋 사이 최단 경로(무방향). 없으면 'No path'."""
         if len(args) != 2:
             return [INVALID]
         for h in args:
@@ -449,6 +458,7 @@ class MiniGit:
         return ["No path"] if path is None else ["Path: " + " -> ".join(path)]
 
     def cmd_ancestors(self, args: list[str]) -> list[str]:
+        """해당 커밋에서 도달 가능한 모든 조상 커밋을 출력한다."""
         if len(args) != 1:
             return [INVALID]
         if args[0] not in self.repo.commits:
@@ -463,6 +473,7 @@ class MiniGit:
     # --- 보너스: diff / 정렬 성능 비교 ---
 
     def cmd_diff(self, args: list[str]) -> list[str]:
+        """(보너스) 두 텍스트 파일을 줄 단위로 비교해 추가/삭제/공통 줄을 출력한다."""
         if len(args) != 2:
             return [INVALID]
         contents = []
@@ -489,6 +500,7 @@ class MiniGit:
         ]
 
     def cmd_bench(self, args: list[str]) -> list[str]:
+        """(보너스) 입력 크기별 정렬 알고리즘 실행 시간을 비교한다."""
         try:
             sizes = [int(a) for a in args] if args else [100, 1000, 5000]
         except ValueError:
@@ -500,6 +512,7 @@ class MiniGit:
     # --- 검색 ---
 
     def cmd_search(self, args: list[str]) -> list[str]:
+        """SEARCH <keyword> / SEARCH --author=<name>. 역색인으로 후보를 바로 가져온다."""
         if len(args) != 1:
             return [INVALID]
         index = self.repo.index
@@ -521,6 +534,7 @@ class MiniGit:
 
 
 def main() -> None:
+    """mini-git> 프롬프트를 반복하는 REPL. exit / quit 로 종료."""
     app = MiniGit()
     print("Mini Git (exit / quit 로 종료)")
     while True:
